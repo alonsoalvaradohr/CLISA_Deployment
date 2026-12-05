@@ -1,0 +1,61 @@
+name: Validate shell and configuration syntax
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install udev validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends udev xz-utils
+
+      - name: Install pinned ShellCheck
+        env:
+          SHELLCHECK_VERSION: 0.12.0
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+        run: |
+          archive="/tmp/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" -o "$archive"
+          echo "${SHELLCHECK_SHA256}  ${archive}" | sha256sum --check
+          tar -xJf "$archive" -C /tmp
+          sudo install -m 0755 "/tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+
+      - name: ShellCheck and bash syntax
+        run: |
+          mapfile -d '' -t shell_files < <(
+            find . -path './.git' -prune -o -type f \( -name '*.sh' -o -name '*.bash' \) -print0 | sort -z
+          )
+          if [ "${#shell_files[@]}" -eq 0 ]; then
+            echo 'No shell files found' >&2
+            exit 1
+          fi
+          printf 'Checking %d shell files\n' "${#shell_files[@]}"
+          shellcheck --external-sources "${shell_files[@]}"
+          bash -n "${shell_files[@]}"
+
+      - name: Validate udev rules
+        run: |
+          mapfile -d '' -t rule_files < <(find config -type f -name '*.rules' -print0 | sort -z)
+          if [ "${#rule_files[@]}" -eq 0 ]; then
+            echo 'No udev rules found' >&2
+            exit 1
+          fi
+          for rule_file in "${rule_files[@]}"; do
+            echo "Validating ${rule_file}"
+            udevadm verify "$rule_file"
+          done
+
+      - name: Validate .conf templates
+        run: python3 scripts/validate_config_templates.py
